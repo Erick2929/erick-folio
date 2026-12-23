@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
+import { crystalGeometry, crystalMaterial } from './crystal.js'
 
 const _pos = new THREE.Vector3()
 const _quat = new THREE.Quaternion()
@@ -48,9 +49,7 @@ export default class Fragments {
   }
 
   _build() {
-    const geometry = new THREE.OctahedronGeometry(1.1, 0)
-    const material = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 })
-    this.mesh = new THREE.InstancedMesh(geometry, material, this.total)
+    this.mesh = new THREE.InstancedMesh(crystalGeometry(0.85, 1.5), crystalMaterial(), this.total)
     this.mesh.frustumCulled = false
     this.all.forEach((f, i) => {
       this.mesh.setColorAt(i, f.color)
@@ -59,15 +58,6 @@ export default class Fragments {
     })
     this.mesh.instanceColor.needsUpdate = true
     this.scene.add(this.mesh)
-
-    const coreGeometry = new THREE.OctahedronGeometry(0.45, 0)
-    this.core = new THREE.InstancedMesh(coreGeometry, new THREE.MeshBasicMaterial({ color: 0xffffff }), this.total)
-    this.core.frustumCulled = false
-    this.all.forEach((f, i) => {
-      _matrix.compose(f.position, _quat.identity(), _scale.setScalar(1))
-      this.core.setMatrixAt(i, _matrix)
-    })
-    this.scene.add(this.core)
   }
 
   /** Puts every fragment back for a new run. */
@@ -78,11 +68,9 @@ export default class Fragments {
       this.mesh.setColorAt(i, f.color)
       _matrix.compose(f.position, _quat.identity(), _scale.setScalar(1))
       this.mesh.setMatrixAt(i, _matrix)
-      this.core.setMatrixAt(i, _matrix)
     })
     this.mesh.instanceColor.needsUpdate = true
     this.mesh.instanceMatrix.needsUpdate = true
-    this.core.instanceMatrix.needsUpdate = true
   }
 
   /** Brightens fragments within `range` of `point` for a moment (the scanner pulse). */
@@ -104,7 +92,6 @@ export default class Fragments {
         collected.push(f)
         _matrix.compose(f.position, _quat.identity(), _scale.setScalar(0))
         this.mesh.setMatrixAt(i, _matrix)
-        this.core.setMatrixAt(i, _matrix)
         return
       }
       f.glow = Math.max(0, f.glow - delta * 0.7)
@@ -116,8 +103,6 @@ export default class Fragments {
       const s = 1 + f.glow * 0.7 + (f.hidden ? 0.15 : 0)
       _matrix.compose(_pos, _quat, _scale.setScalar(s))
       this.mesh.setMatrixAt(i, _matrix)
-      _matrix.compose(_pos, _quat, _scale.setScalar(s * (0.9 + 0.25 * Math.sin(elapsed * 5 + f.phase))))
-      this.core.setMatrixAt(i, _matrix)
       if (f.glow > 0) {
         _color.copy(f.color).lerp(_white, f.glow * 0.8)
         this.mesh.setColorAt(i, _color)
@@ -125,7 +110,6 @@ export default class Fragments {
       }
     })
     this.mesh.instanceMatrix.needsUpdate = true
-    this.core.instanceMatrix.needsUpdate = true
     return collected
   }
 }

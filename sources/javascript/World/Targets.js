@@ -1,13 +1,17 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
+import HullFinish from '../Render/HullFinish.js'
+import { glowSprite } from './glow.js'
+import { createModel } from './models.js'
 
 const KINDS = {
   debris: { points: 100, hp: 1, radius: 2.4, color: 0xd6a06a, weight: 0.55 },
-  drone: { points: 250, hp: 2, radius: 1.9, color: 0xff5c5c, weight: 0.35 },
-  core: { points: 500, hp: 1, radius: 1.4, color: 0xffd27a, weight: 0.10 },
+  drone: { points: 250, hp: 2, radius: 1.9, color: 0xff5c5c, weight: 0.35, colors: { paint: 0xd8281c } },
+  core: { points: 500, hp: 1, radius: 1.4, color: 0xffd27a, weight: 0.10, colors: { glow_amber: 0xffd27a } },
 }
 const ALIVE_TARGET = 8
 const DESPAWN_DISTANCE = 240
+const OWN_LIGHT = 0.3
 
 const _fwd = new THREE.Vector3()
 const _tmp = new THREE.Vector3()
@@ -23,10 +27,10 @@ export default class Targets {
     this.scene = exp.scene
     this.bursts = null
     this.active = []
-    this._pool = []
+    // One of each from the start, so that no session has to wait for a model to load.
+    this._pool = Object.keys(KINDS).map((kind) => this._build(kind))
     this._running = false
     this._spawnTimer = 0
-    this._glow = glowTexture()
   }
 
   begin() {
@@ -62,7 +66,7 @@ export default class Targets {
     target.hp--
     target.flash = 0.15
     if (target.hp > 0) return { destroyed: false, points: Math.round(target.points * 0.4) }
-    this.bursts?.spawn(target.position, target.color, 46, 14)
+    this.bursts?.explode(target.position, target.color, 3 + target.radius * 2)
     this._release(target)
     return { destroyed: true, points: target.points }
   }
@@ -87,17 +91,20 @@ export default class Targets {
         else if (dist < 28) t.velocity.addScaledVector(_tmp, -dt * 16)
       }
       t.position.addScaledVector(t.velocity, dt)
-      t.mesh.position.copy(t.position)
-      t.mesh.rotation.x += dt * t.spin
-      t.mesh.rotation.y += dt * t.spin * 0.7
-      if (t.flash > 0) {
-        t.flash -= dt
-        t.mesh.material.color.setHex(0xffffff)
-        t.mesh.scale.setScalar(1.25)
+      t.body.position.copy(t.position)
+      if (t.kind === 'drone') {
+        // Drones keep their bullseye toward the ship.
+        t.body.lookAt(ship.position)
+        t.body.rotateZ(t.age * t.spin * 0.5)
       } else {
-        t.mesh.material.color.setHex(t.color)
-        t.mesh.scale.setScalar(1)
+        t.body.rotation.x += dt * t.spin
+        t.body.rotation.y += dt * t.spin * 0.7
       }
+      const flashing = t.flash > 0
+      if (flashing) t.flash -= dt
+      t.body.scale.setScalar(flashing ? 1.25 : 1)
+      lightUp(t.body, flashing)
+      t.finish.aimFrom(t.position)
       if (t.glow) t.glow.material.opacity = 0.55 + 0.35 * Math.sin(elapsed * 6 + t.phase)
       const far = t.position.distanceTo(ship.position) > DESPAWN_DISTANCE
       const expired = t.kind === 'core' && t.age > 7
@@ -108,7 +115,7 @@ export default class Targets {
   _spawn(ship) {
     const kind = pickKind()
     const spec = KINDS[kind]
-    const entry = this._acquire(kind, spec)
+    const entry = this._acquire(kind)
     ship.getForward(_fwd)
     const yaw = (Math.random() - 0.5) * 1.6
     const pitch = (Math.random() - 0.5) * 0.7
@@ -131,51 +138,45 @@ export default class Targets {
     } else {
       entry.velocity.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(2 + Math.random() * 3)
     }
-    entry.mesh.visible = true
-    entry.mesh.position.copy(entry.position)
+    entry.body.visible = true
+    entry.body.position.copy(entry.position)
     this.active.push(entry)
   }
 
-  _acquire(kind, spec) {
+  /** A target of this kind that is not in use, built if they all are. */
+  _acquire(kind) {
     let entry = this._pool.find(p => p.kind === kind && !p.inUse)
-    if (!entry) {
-      entry = { kind, points: spec.points, radius: spec.radius, color: spec.color, position: new THREE.Vector3(), velocity: new THREE.Vector3(), mesh: this._buildMesh(kind, spec), glow: null, inUse: false }
-      if (kind !== 'debris') {
-        entry.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this._glow, color: spec.color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.8 }))
-        entry.glow.scale.set(spec.radius * 5, spec.radius * 5, 1)
-        entry.mesh.add(entry.glow)
-      }
-      this._pool.push(entry)
-    }
+    if (!entry) this._pool.push(entry = this._build(kind))
     entry.inUse = true
     return entry
   }
 
   _release(entry) {
     entry.inUse = false
-    entry.mesh.visible = false
+    entry.body.visible = false
     const i = this.active.indexOf(entry)
     if (i >= 0) this.active.splice(i, 1)
   }
 
-  _buildMesh(kind, spec) {
-    let geometry
-    let material
-    if (kind === 'debris') {
-      geometry = new THREE.IcosahedronGeometry(spec.radius, 0)
-      material = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 1, emissive: 0x2a1a0a })
-    } else if (kind === 'drone') {
-      geometry = new THREE.OctahedronGeometry(spec.radius, 0)
-      material = new THREE.MeshBasicMaterial({ color: spec.color })
-    } else {
-      geometry = new THREE.SphereGeometry(spec.radius, 12, 10)
-      material = new THREE.MeshBasicMaterial({ color: spec.color })
-    }
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.visible = false
-    this.scene.add(mesh)
-    return mesh
+  _build(kind) {
+    const { points, radius, color, colors } = KINDS[kind]
+    const finish = new HullFinish(colors)
+    const body = createModel(`targets/${kind}`, finish)
+    const glow = kind === 'debris' ? null : glowSprite(color, radius * 7)
+    if (glow) body.add(glow)
+    body.visible = false
+    this.scene.add(body)
+    return { kind, points, radius, color, body, finish, glow, position: new THREE.Vector3(), velocity: new THREE.Vector3(), inUse: false }
   }
+}
+
+/** Targets shine a little by themselves, so they can be made out in the dark. A hit turns them white. */
+function lightUp(body, hit) {
+  body.traverse(({ material }) => {
+    if (!material?.emissive) return
+    if (hit) material.emissive.setScalar(1)
+    else material.emissive.copy(material.color).multiplyScalar(OWN_LIGHT)
+  })
 }
 
 function pickKind() {
@@ -186,17 +187,4 @@ function pickKind() {
     if (r <= acc) return kind
   }
   return 'debris'
-}
-
-function glowTexture() {
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const ctx = c.getContext('2d')
-  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
-  g.addColorStop(0, 'rgba(255,255,255,0.9)')
-  g.addColorStop(0.3, 'rgba(255,255,255,0.35)')
-  g.addColorStop(1, 'rgba(255,255,255,0)')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, 128, 128)
-  return new THREE.CanvasTexture(c)
 }

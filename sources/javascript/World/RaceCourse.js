@@ -1,9 +1,19 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
+import HullFinish from '../Render/HullFinish.js'
 import { makeLabelSprite } from '../utils/labels.js'
 import { buildBeacon, animateBeacon } from './Beacon.js'
+import { lightShaft } from './glow.js'
+import { createModel } from './models.js'
 
-const COLORS = { next: 0xffb35c, upcoming: 0x5b6470, passed: 0x4fd18a }
+/** What a gate's rim of light says about it. Above 1 it blooms. */
+const LIGHTS = {
+  next: { color: 0xffb35c, brightness: 1.9 },
+  upcoming: { color: 0x5b6470, brightness: 1.1 },
+  passed: { color: 0x4fd18a, brightness: 1.3 },
+}
+/** The course radius that the gate model was built for (see scripts/models/gate.mjs). */
+const MODEL_RADIUS = 12
 const _tmp = new THREE.Vector3()
 
 /**
@@ -25,10 +35,8 @@ export default class RaceCourse {
     this._nextIndex = 0
 
     for (const [id, course] of Object.entries(layout.courses)) this._buildCourse(id, course)
-    this._beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.5, 1.4, 70, 10, 1, true),
-      new THREE.MeshBasicMaterial({ color: COLORS.next, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
-    )
+    // Finds the next gate from far away. It starts outside the widest one, so the opening stays clear.
+    this._beam = lightShaft(LIGHTS.next.color, 1.6, 110, 16)
     this._beam.visible = false
     this.scene.add(this._beam)
     this.ticker.events.on('tick', (delta, elapsed) => this._update(delta, elapsed), 3)
@@ -54,18 +62,15 @@ export default class RaceCourse {
   }
 
   _buildGate(group, gates, gate, index) {
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(gate.radius, 0.45, 10, 56),
-      new THREE.MeshBasicMaterial({ color: COLORS.upcoming, transparent: true, opacity: 0.85 })
-    )
-    const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(gate.radius * 0.96, 40),
-      new THREE.MeshBasicMaterial({ color: COLORS.next, transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending })
-    )
+    const finish = new HullFinish()
+    finish.aimFrom(gate.position)
+    const ring = createModel('gate', finish)
+    ring.scale.setScalar(gate.radius / MODEL_RADIUS)
+    const film = createFilm(gate.radius * 0.97)
     const holder = new THREE.Group()
     holder.position.copy(gate.position)
     holder.add(ring)
-    holder.add(disc)
+    holder.add(film)
 
     if (gate.axis === 'y') {
       holder.rotation.x = Math.PI / 2
@@ -82,7 +87,7 @@ export default class RaceCourse {
     if (gate.axis === 'y') label.position.set(0, 0, -(gate.radius + 3))
     holder.add(label)
     group.add(holder)
-    return { holder, ring, disc, label }
+    return { holder, finish, film, label }
   }
 
   _buildBeacon(position, course, courseId) {
@@ -116,9 +121,8 @@ export default class RaceCourse {
     this._nextIndex = index
     this._gateMeshes[this._activeCourse].meshes.forEach((m, i) => {
       const state = i < index ? 'passed' : i === index ? 'next' : 'upcoming'
-      m.ring.material.color.setHex(COLORS[state])
-      m.ring.material.opacity = state === 'upcoming' ? 0.5 : 0.95
-      m.disc.material.opacity = state === 'next' ? 0.12 : 0
+      light(m, state)
+      m.film.visible = state === 'next'
       m.label.material.opacity = state === 'passed' ? 0.3 : 0.95
     })
   }
@@ -133,14 +137,43 @@ export default class RaceCourse {
     if (!this._activeCourse) return
     const next = this._gateMeshes[this._activeCourse].meshes[this._nextIndex]
     if (next) {
-      const s = 1 + 0.06 * Math.sin(elapsed * 6)
-      next.ring.scale.setScalar(s)
-      next.disc.material.opacity = 0.08 + 0.08 * Math.sin(elapsed * 6)
+      light(next, 'next', 1 + 0.35 * Math.sin(elapsed * 6))
+      next.film.material.uniforms.uTime.value = elapsed
       this._beam.visible = true
       this._beam.position.copy(next.holder.position)
-      this._beam.material.opacity = 0.16 + 0.08 * Math.sin(elapsed * 3)
+      this._beam.material.opacity = 0.5 + 0.2 * Math.sin(elapsed * 3)
     } else {
       this._beam.visible = false
     }
   }
+}
+
+function light(gate, state, level = 1) {
+  const { color, brightness } = LIGHTS[state]
+  gate.finish.material('glow_signal').color.setHex(color).multiplyScalar(brightness * level)
+}
+
+/** A thin film of light across the next gate, thicker toward the rim, with ripples running inward. */
+function createFilm(radius) {
+  return new THREE.Mesh(new THREE.CircleGeometry(radius, 48), new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(LIGHTS.next.color) }, uTime: { value: 0 } },
+    vertexShader: /* glsl */`
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor;
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        float r = clamp(length(vUv - 0.5) * 2.0, 0.0, 1.0);
+        float ripple = 0.5 + 0.5 * sin(r * 24.0 + uTime * 5.0);
+        gl_FragColor = vec4(uColor, 0.015 + 0.22 * r * r * r * r + 0.035 * ripple * r);
+      }
+    `,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  }))
 }

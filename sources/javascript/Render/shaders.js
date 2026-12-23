@@ -8,6 +8,15 @@ const passVertex = /* glsl */`
   }
 `
 
+/** For a sheet that lies in the scene but fills the screen wherever the camera looks. */
+const backdropVertex = /* glsl */`
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`
+
 /**
  * Screen-space gravitational lensing. Pixels near the singularity's projected position sample
  * the frame through the thin-lens equation (r' = r - θe²/r), which bends the far side of the
@@ -23,7 +32,7 @@ export const LensShader = {
     uStrength: { value: 0.0 },
     uGlow: { value: 1.0 },
   },
-  vertexShader: passVertex,
+  vertexShader: backdropVertex,
   fragmentShader: /* glsl */`
     uniform sampler2D tDiffuse;
     uniform vec2 uCenter;
@@ -44,8 +53,10 @@ export const LensShader = {
       float rSample = r - k / max(r, 1e-4);
       vec2 sd = dir * abs(rSample);
       sd.x /= uAspect;
-      vec2 uv = clamp(uCenter + sd, vec2(0.0), vec2(1.0));
-      vec3 col = texture2D(tDiffuse, uv).rgb;
+      vec2 source = uCenter + sd;
+      vec2 uv = clamp(source, vec2(0.0), vec2(1.0));
+      // Nothing is drawn beyond the frame: light that would come from there fades out instead of smearing.
+      vec3 col = texture2D(tDiffuse, uv).rgb * exp(-length(source - uv) * 16.0);
 
       float edge = (r - uShadow) / max(uShadow, 1e-4);
       float visible = smoothstep(0.003, 0.02, uShadow) * uStrength * uGlow;
@@ -123,7 +134,9 @@ export const CinematicShader = {
         col = sampleAberrated(vUv, c);
       }
 
-      col = mix(col, col * vec3(1.3, 0.65, 0.3) + vec3(0.22, 0.07, 0.0), uHeat);
+      // Heat creeps in from the edges, so the shadow ahead stays black.
+      float glare = smoothstep(0.12, 0.8, rr);
+      col = mix(col, col * vec3(1.25, 0.8, 0.5) + vec3(0.28, 0.085, 0.01) * glare, uHeat);
 
       float vig = 1.0 - smoothstep(0.32, 0.98, rr) * uVignette;
       col *= vig;

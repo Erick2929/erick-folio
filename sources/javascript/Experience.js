@@ -8,6 +8,7 @@ import Camera from './Camera.js'
 import Renderer from './Renderer.js'
 import Ship from './World/Ship.js'
 import World from './World/World.js'
+import { modelsReady } from './World/models.js'
 import Game from './Game/Game.js'
 import HUD from './UI/HUD.js'
 import Panels from './UI/Panels.js'
@@ -64,6 +65,7 @@ export default class Experience {
 
     const spawn = this.world.spawnPoint()
     this.ship.teleport(spawn.position, spawn.lookAt)
+    modelsReady().then(() => this.renderer.warmUp())
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.game.run.running && !this.pauseMenu.isOpen) this.pauseMenu.open()
