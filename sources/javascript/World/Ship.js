@@ -1,9 +1,9 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
 import Events from '../Events.js'
-import EngineTrail from './EngineTrail.js'
+import ShipModel from './ShipModel.js'
 import BoostReserve from '../Game/Boost.js'
-import { SHIP_LAYER } from '../Renderer.js'
+import Cannons from '../Game/Cannons.js'
 import { lerp, clamp } from '../utils/maths.js'
 
 const YAW_RATE = 1.75
@@ -27,8 +27,8 @@ const _m = new THREE.Matrix4()
 const _hit = { normal: new THREE.Vector3(), depth: 0, rock: null }
 
 /**
- * The player's ship: quaternion flight model with yaw, pitch, thrust, a boost reserve, hull,
- * gravity from the singularity, and collisions with worlds and debris.
+ * The player's ship: quaternion flight model with yaw, pitch, thrust, a boost reserve, cannons, hull,
+ * gravity from the singularity, and collisions with worlds and debris. `ShipModel` draws it.
  *
  * Events: 'damage' (amount, source), 'destroyed', 'horizon', 'collide' (impact, name), 'bounds' (outside),
  * 'boost-denied' (the reserve refused a press).
@@ -49,6 +49,7 @@ export default class Ship {
     this.velocity = new THREE.Vector3()
     this.hull = HULL_MAX
     this.reserve = new BoostReserve({ boostSeconds: 6, rechargeSeconds: 5, relockAt: 0.25 })
+    this.cannons = new Cannons({ barrels: 2, shotsPerSecond: 7 })
     this.boostAmount = 0
     this.speedNorm = 0
     this.pull = 0
@@ -61,82 +62,19 @@ export default class Ship {
     this._lookYawRate = 0
     this._lookPitchRate = 0
     this._bank = 0
+    this._nose = 0
     this._sinceDamage = 10
     this._sinceHit = 10
     this._horizonArmed = true
     this._checkpoint = { position: new THREE.Vector3(0, 0, 300), lookAt: new THREE.Vector3(0, 0, 0) }
     this._world = null
 
-    this._createMesh()
+    this.model = new ShipModel()
+    this.group.add(this.model.object)
     this.scene.add(this.group)
-    this.trail = new EngineTrail(this.scene, this.group)
     this.camera.followTarget(this)
 
     this.ticker.events.on('tick', (delta, elapsed) => this._update(delta, elapsed), 2)
-  }
-
-  _createMesh() {
-    const hull = new THREE.MeshStandardMaterial({ color: 0xc9d3df, metalness: 0.82, roughness: 0.28, emissive: 0x101820, emissiveIntensity: 0.6 })
-    const dark = new THREE.MeshStandardMaterial({ color: 0x2b3440, metalness: 0.7, roughness: 0.5 })
-    const glass = new THREE.MeshStandardMaterial({ color: 0x143a5a, metalness: 0.4, roughness: 0.1, emissive: 0x1b78b8, emissiveIntensity: 0.9, transparent: true, opacity: 0.85 })
-    const amber = new THREE.MeshBasicMaterial({ color: 0xffb35c })
-    const engineGlow = new THREE.MeshBasicMaterial({ color: 0x3f8fb4 })
-
-    const model = new THREE.Group()
-    this.model = model
-
-    const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.95, 4.4, 6), hull)
-    fuselage.rotation.x = Math.PI / 2
-    fuselage.rotation.y = Math.PI / 6
-    model.add(fuselage)
-
-    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.5, 2.4), dark)
-    spine.position.set(0, 0.35, -0.6)
-    model.add(spine)
-
-    const cockpit = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 8), glass)
-    cockpit.scale.set(1, 0.7, 1.5)
-    cockpit.position.set(0, 0.42, 0.55)
-    model.add(cockpit)
-
-    for (const side of [-1, 1]) {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.08, 1.4), hull)
-      wing.position.set(side * 1.75, -0.05, -0.55)
-      wing.rotation.y = side * 0.42
-      wing.rotation.z = side * -0.08
-      model.add(wing)
-
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.05, 0.08), amber)
-      strip.position.set(side * 1.9, 0.0, -0.05)
-      strip.rotation.y = side * 0.42
-      model.add(strip)
-
-      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 1.5, 8), dark)
-      pod.rotation.x = Math.PI / 2
-      pod.position.set(side * 1.0, -0.05, -1.35)
-      model.add(pod)
-
-      const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 0.25, 8), engineGlow)
-      nozzle.rotation.x = Math.PI / 2
-      nozzle.position.set(side * 1.0, -0.05, -2.15)
-      model.add(nozzle)
-    }
-
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 1.2), hull)
-    fin.position.set(0, 0.75, -1.4)
-    fin.rotation.x = 0.35
-    model.add(fin)
-
-    this.engineLight = new THREE.PointLight(0x9fe6ff, 40, 9, 2)
-    this.engineLight.position.set(0, 0, -2.3)
-    model.add(this.engineLight)
-
-    const fill = new THREE.PointLight(0xffd9b0, 30, 9, 2)
-    fill.position.set(0, 2.5, 1.5)
-    model.add(fill)
-
-    model.traverse((o) => o.layers.set(SHIP_LAYER))
-    this.group.add(model)
   }
 
   setWorld(world) { this._world = world }
@@ -152,6 +90,15 @@ export default class Ship {
 
   get distanceToHorizon() {
     return this._world ? this._world.blackHole.distanceTo(this.position) - this._world.blackHole.rs : Infinity
+  }
+
+  /** Fires the next cannon if it is ready: writes where the shot starts to `muzzle` and returns true. */
+  fireCannon(muzzle) {
+    const barrel = this.cannons.fire()
+    if (barrel === null) return false
+    this.model.muzzle(barrel, muzzle)
+    this.camera.addShake(0.06)
+    return true
   }
 
   lock() { this.locked = true }
@@ -213,12 +160,12 @@ export default class Ship {
 
     const targetBank = -(this._yawVel + clamp(this._lookYawRate, -2.2, 2.2)) * 0.55
     this._bank = lerp(this._bank, targetBank, 1 - Math.pow(0.001, delta))
-    this.model.rotation.z = this._bank
-    this.model.rotation.x = lerp(this.model.rotation.x, -(this._pitchVel + clamp(this._lookPitchRate, -2, 2)) * 0.12, 1 - Math.pow(0.001, delta))
+    this._nose = lerp(this._nose, -(this._pitchVel + clamp(this._lookPitchRate, -2, 2)) * 0.12, 1 - Math.pow(0.001, delta))
 
-    const pulse = 0.85 + Math.sin(elapsed * 14) * 0.15
-    this.engineLight.intensity = (3 + this.speedNorm * 12 + this.boostAmount * 20) * pulse
-    this.trail.update(delta, this.speedNorm, this.boostAmount)
+    this.cannons.update(delta)
+    this.model.update(delta, elapsed, {
+      bank: this._bank, nose: this._nose, speed: this.speedNorm, boost: this.boostAmount, cannons: this.cannons, position: this.position,
+    })
   }
 
   _fly(delta) {

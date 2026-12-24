@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
 import { makeLabelSprite } from '../utils/labels.js'
+import { crystalGeometry, crystalMaterial } from './crystal.js'
+import { lightShaft } from './glow.js'
 
 const _pos = new THREE.Vector3()
 
@@ -19,38 +21,25 @@ export default class NextMarker {
     this.group.visible = false
 
     const amber = 0xffb35c
-    this.diamond = new THREE.Mesh(
-      new THREE.OctahedronGeometry(3.2, 0),
-      new THREE.MeshBasicMaterial({ color: amber, transparent: true, opacity: 0.28, depthWrite: false })
-    )
-    this.diamond.scale.set(1, 1.6, 1)
+    this.diamond = new THREE.Mesh(crystalGeometry(3, 5.1), crystalMaterial({ color: amber, opacity: 0.55 }))
     this.group.add(this.diamond)
-    this.edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(this.diamond.geometry),
-      new THREE.LineBasicMaterial({ color: amber, transparent: true, opacity: 0.95 })
-    )
-    this.edges.scale.copy(this.diamond.scale)
-    this.group.add(this.edges)
 
-    this.beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.12, 0.35, 12, 8, 1, true),
-      new THREE.MeshBasicMaterial({ color: amber, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
-    )
-    this.beam.position.y = -9
+    this.beam = lightShaft(amber, 0.7, 24)
+    this.beam.position.y = -7
     this.group.add(this.beam)
 
-    this.light = new THREE.PointLight(amber, 300, 50, 2)
-    this.light.layers.enableAll()
-    this.group.add(this.light)
+    // Apart from the group, because hiding a light makes three.js recompile every lit shader.
+    this.light = new THREE.PointLight(amber, 0, 50, 2)
 
     this.numeral = null
-    this.scene.add(this.group)
+    this.scene.add(this.group, this.light)
     this.ticker.events.on('tick', (delta, elapsed) => this._update(delta, elapsed), 3)
   }
 
   setTarget(scannable) {
     this._target = scannable || null
     this.group.visible = !!scannable
+    this.light.intensity = 0
     if (this.numeral) { this.group.remove(this.numeral); this.numeral.material.map.dispose(); this.numeral.material.dispose(); this.numeral = null }
     if (!scannable) return
     this.numeral = makeLabelSprite(String(scannable.order ?? '•'), { color: '#ffb35c', width: 14 })
@@ -63,12 +52,10 @@ export default class NextMarker {
     this._target.getPosition(_pos)
     const lift = (this._target.radius ?? 4) + 16
     this.group.position.set(_pos.x, _pos.y + lift + Math.sin(elapsed * 1.8) * 1.2, _pos.z)
+    this.light.position.copy(this.group.position)
     this.diamond.rotation.y = elapsed * 0.9
-    this.edges.rotation.y = elapsed * 0.9
-    const pulse = 1 + 0.08 * Math.sin(elapsed * 3.2)
-    this.diamond.scale.set(pulse, 1.6 * pulse, pulse)
-    this.edges.scale.copy(this.diamond.scale)
+    this.diamond.scale.setScalar(1 + 0.08 * Math.sin(elapsed * 3.2))
     this.light.intensity = 220 + 120 * Math.sin(elapsed * 3.2)
-    this.beam.material.opacity = 0.25 + 0.15 * Math.sin(elapsed * 3.2)
+    this.beam.material.opacity = 0.6 + 0.25 * Math.sin(elapsed * 3.2)
   }
 }

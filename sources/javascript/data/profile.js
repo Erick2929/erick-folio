@@ -213,25 +213,25 @@ export const LAYOUT = {
   worlds: [
     {
       id: 'salesforce', kind: 'planet', name: 'SALESFORCE', objectiveId: 'scan-salesforce', order: 7,
-      position: polar(20, 118, 6), radius: 13, scanRange: 26,
+      position: polar(20, 118, 6), radius: 13, scanRange: 26, terrain: 'ocean', clouds: true,
       palette: { base: '#0b3b6e', bands: '#1f7fc4', atmosphere: 0x3fa9ff, emissive: 0x081a33 },
       data: EXPERIENCE[0], required: true, label: 'Scan SALESFORCE',
     },
     {
       id: 'regrello', kind: 'planet', name: 'REGRELLO', objectiveId: 'scan-regrello', order: 5,
-      position: polar(130, 178, -8), radius: 11, scanRange: 24,
+      position: polar(130, 178, -8), radius: 11, scanRange: 24, terrain: 'gas',
       palette: { base: '#3a0f4a', bands: '#8a3fb0', atmosphere: 0xc76bff, emissive: 0x1a0626 },
       data: EXPERIENCE[1], required: true, label: 'Scan REGRELLO',
     },
     {
       id: 'softtek', kind: 'planet', name: 'SOFTTEK', objectiveId: 'scan-softtek', order: 4,
-      position: polar(235, 240, 4), radius: 15, scanRange: 28, ring: true,
+      position: polar(235, 240, 4), radius: 15, scanRange: 28, terrain: 'gas', ring: true,
       palette: { base: '#0d3f3a', bands: '#1fa393', atmosphere: 0x3ff0d6, emissive: 0x06201c },
       data: EXPERIENCE[2], required: true, label: 'Scan SOFTTEK',
       moon: {
         id: 'softtek-intern', kind: 'moon', name: 'SOFTTEK · INTERN', objectiveId: 'scan-softtek-intern', order: 2,
-        orbitRadius: 30, radius: 4.5, scanRange: 14, speed: 0.12,
-        palette: { base: '#2b3a3a', bands: '#4f6b6b', atmosphere: 0x9fe8dc, emissive: 0x0a1414 },
+        orbitRadius: 30, radius: 4.5, scanRange: 14, speed: 0.12, terrain: 'cratered',
+        palette: { base: '#566b6c', bands: '#b4ccca', atmosphere: 0x9fe8dc, emissive: 0x0a1414 },
         data: EXPERIENCE[3], required: true, label: 'Scan SOFTTEK moon',
       },
       satellites: [{
@@ -242,7 +242,7 @@ export const LAYOUT = {
     },
     {
       id: 'independent', kind: 'planet', name: 'ORIGIN', objectiveId: 'scan-origin', order: 1,
-      position: polar(320, 315, -4), radius: 12, scanRange: 32, belt: { inner: 24, outer: 46, count: 150 },
+      position: polar(320, 315, -4), radius: 12, scanRange: 32, terrain: 'molten', belt: { inner: 24, outer: 46, count: 150 },
       palette: { base: '#4a2a0f', bands: '#b0672a', atmosphere: 0xffa25c, emissive: 0x2a1204 },
       data: EXPERIENCE[4], required: true, label: 'Scan ORIGIN',
     },
@@ -253,7 +253,7 @@ export const LAYOUT = {
     data: EDUCATION[0], required: true, label: 'Dock at TEC STATION',
     moon: {
       id: 'tec-msc', kind: 'moon', name: "TEC · MASTER'S", objectiveId: 'scan-tec-msc', order: 6,
-      orbitRadius: 32, radius: 4, scanRange: 14, speed: 0.1, angle: 2.4, tilt: 0.5,
+      orbitRadius: 32, radius: 4, scanRange: 14, speed: 0.1, angle: 2.4, tilt: 0.5, terrain: 'ice',
       palette: { base: '#0f2a4a', bands: '#2f7fbf', atmosphere: 0x8fd3ff, emissive: 0x081a33 },
       data: EDUCATION[1], required: true, label: "Scan the TEC moon · master's",
     },

@@ -302,8 +302,11 @@ export default class AudioEngine {
     ;[784, 988, 1175].forEach((f, i) => this._tone({ freq: f, type: 'sine', duration: 0.6, gain: 0.1, delay: i * 0.12 }))
   }
 
+  /** One cannon shot: a crack, a falling zap and a low thump. */
   shoot() {
-    this._tone({ freq: 1400, type: 'square', duration: 0.07, gain: 0.05, slide: 320 })
+    this._noiseHit({ duration: 0.06, gain: 0.06, freq: 5200 })
+    this._tone({ freq: 1500, type: 'sawtooth', duration: 0.09, gain: 0.03, slide: 240 })
+    this._tone({ freq: 170, type: 'sine', duration: 0.13, gain: 0.13, slide: 48 })
   }
 
   targetHit() {

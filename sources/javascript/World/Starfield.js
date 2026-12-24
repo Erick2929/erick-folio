@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
+import { GALAXY_POLE } from './Nebula.js'
 
 const VERTEX = /* glsl */`
   attribute float aSize;
@@ -53,7 +54,6 @@ export default class Starfield {
     const sizes = new Float32Array(count)
     const colors = new Float32Array(count * 3)
     const twinkles = new Float32Array(count)
-    const bandAxis = new THREE.Vector3(0.35, 1, 0.2).normalize()
     const tmp = new THREE.Vector3()
     const color = new THREE.Color()
 
@@ -63,9 +63,9 @@ export default class Starfield {
       const r = minR + Math.random() * (maxR - minR)
       tmp.set(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi))
       if (band) {
-        const along = tmp.dot(bandAxis)
-        tmp.addScaledVector(bandAxis, -along * (0.85 + Math.random() * 0.1))
-        tmp.addScaledVector(bandAxis, (Math.random() - 0.5) * 220 * Math.pow(Math.random(), 1.5))
+        const along = tmp.dot(GALAXY_POLE)
+        tmp.addScaledVector(GALAXY_POLE, -along * (0.85 + Math.random() * 0.1))
+        tmp.addScaledVector(GALAXY_POLE, (Math.random() - 0.5) * 220 * Math.pow(Math.random(), 1.5))
       }
       positions[i * 3] = tmp.x
       positions[i * 3 + 1] = tmp.y

@@ -1,5 +1,4 @@
 import Events from './Events.js'
-import { isTouchDevice } from './utils/device.js'
 
 /**
  * Viewport size and pixel ratio, with a 'resize' event.
@@ -12,6 +11,7 @@ import { isTouchDevice } from './utils/device.js'
 export default class Sizes {
   constructor() {
     this.events = new Events()
+    this._sharpest = Infinity
     this.measure()
     const schedule = () => {
       this._check()
@@ -29,9 +29,15 @@ export default class Sizes {
   measure() {
     this.width = window.innerWidth
     this.height = window.innerHeight
-    // Phones and tablets render at 1x: the post-processing chain is the expensive part.
-    this.pixelRatio = Math.min(window.devicePixelRatio, isTouchDevice() ? 1 : 1.5)
+    this.pixelRatio = Math.min(window.devicePixelRatio, this._sharpest)
     this.ratio = this.width / this.height
+  }
+
+  /** From now on, draws at most this many pixels per CSS pixel. Fewer pixels are what helps a slow machine most. */
+  limitPixelRatio(sharpest) {
+    this._sharpest = sharpest
+    this.measure()
+    this.events.trigger('resize')
   }
 
   _check() {

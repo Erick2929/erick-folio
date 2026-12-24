@@ -22,39 +22,56 @@ const DISK_FRAGMENT = /* glsl */`
   float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
   }
-  float noise(vec2 p) {
+  // Repeats along x every (around) cells, so the pattern meets itself where the circle closes.
+  float noise(vec2 p, float around) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = hash(i);
-    float b = hash(i + vec2(1.0, 0.0));
-    float c = hash(i + vec2(0.0, 1.0));
-    float d = hash(i + vec2(1.0, 1.0));
+    float left = mod(i.x, around);
+    float right = mod(i.x + 1.0, around);
+    float a = hash(vec2(left, i.y));
+    float b = hash(vec2(right, i.y));
+    float c = hash(vec2(left, i.y + 1.0));
+    float d = hash(vec2(right, i.y + 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
-  float fbm(vec2 p) {
+  float fbm(vec2 p, float around) {
     float v = 0.0;
     float amp = 0.5;
     for (int i = 0; i < 4; i++) {
-      v += amp * noise(p);
-      p = p * 2.1 + vec2(17.3, 9.1);
+      v += amp * noise(p, around);
+      p = p * 2.0 + vec2(17.0, 9.1);
+      around *= 2.0;
       amp *= 0.5;
     }
     return v;
   }
 
+  // The gas at radius r once it has turned for some seconds. The place on the circle (turn) runs from 0 to 1.
+  float gas(float turn, float r, float seconds) {
+    // Keplerian shear: inner material laps the outer material.
+    float omega = 1.9 / pow(max(r / uInner, 1.0), 1.5);
+    float phase = turn - seconds * omega / 6.2832;
+    float streaks = fbm(vec2(phase * 14.0, r * 0.42 * uDetail + uTime * 0.05), 14.0);
+    float fine = noise(vec2(phase * 57.0, r * 1.1 + uTime * 0.2), 57.0);
+    return streaks * 0.85 + fine * 0.25;
+  }
+
   void main() {
     float r = length(vLocal.xz);
     float t = clamp((r - uInner) / (uOuter - uInner), 0.0, 1.0);
-    float angle = atan(vLocal.z, vLocal.x);
+    float turn = atan(vLocal.z, vLocal.x) / 6.2832;
 
-    // Keplerian shear: inner material laps the outer material.
-    float omega = 1.9 / pow(max(r / uInner, 1.0), 1.5);
-    float phase = angle - uTime * omega;
-    vec2 p = vec2(phase * 2.2, r * 0.42 * uDetail);
-    float streaks = fbm(p + vec2(0.0, uTime * 0.05));
-    float fine = noise(vec2(phase * 9.0, r * 1.1) + uTime * 0.2);
-    float texture = smoothstep(0.18, 0.95, streaks * 0.85 + fine * 0.25);
+    // Left alone, the shear would wind the streaks ever tighter. Two copies take turns to start afresh,
+    // each while only the other one shows.
+    const float WIND = 44.0;
+    float first = fract(uTime / WIND);
+    float second = fract(uTime / WIND + 0.5);
+    float swap = abs(first * 2.0 - 1.0);
+    float mixed = mix(gas(turn, r, (first - 0.5) * WIND), gas(turn + 0.37, r, (second - 0.5) * WIND), swap);
+    // Mixing two patterns flattens both. This keeps the contrast even.
+    mixed = 0.52 + (mixed - 0.52) / sqrt(swap * swap + (1.0 - swap) * (1.0 - swap));
+    float texture = smoothstep(0.18, 0.95, mixed);
 
     float envelope = smoothstep(0.0, 0.05, t) * pow(1.0 - t, 1.7);
     float hotRim = exp(-t * 26.0) * 0.9;
@@ -75,6 +92,10 @@ const DISK_FRAGMENT = /* glsl */`
     gl_FragColor = vec4(col, alpha);
   }
 `
+
+/** How strongly the disk shines on everything around it, fading with the square of the distance. */
+export const DISK_LIGHT = 70000
+export const DISK_COLOR = 0xffb070
 
 /**
  * The singularity at the centre of the run: an accretion disk shader, the light it casts,
@@ -147,9 +168,8 @@ export default class BlackHole {
   }
 
   _createLight() {
-    this.light = new THREE.PointLight(0xffb070, 70000, 0, 2)
-    this.light.position.set(0, 0, 0)
-    this.light.layers.enableAll()
+    // For the world only: the ship has its own light from the disk, which casts shadows (ShipModel).
+    this.light = new THREE.PointLight(DISK_COLOR, DISK_LIGHT, 0, 2)
     this.scene.add(this.light)
   }
 
@@ -175,7 +195,7 @@ export default class BlackHole {
       material.uniforms.uTime.value = elapsed
       material.uniforms.uCamLocal.value.copy(camLocal)
     }
-    this.light.intensity = 70000 + Math.sin(elapsed * 2.3) * 4000
+    this.light.intensity = DISK_LIGHT + Math.sin(elapsed * 2.3) * 4000
   }
 }
 

@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
 import { TUTORIAL_STEPS } from '../Game/Tutorial.js'
+import { crystalGeometry, crystalMaterial } from './crystal.js'
+import { glowSprite } from './glow.js'
 
 /** The three flight-school stars, placed in the spawn frame so they sit ahead of a new pilot. */
 export default class TutorialStars {
@@ -15,16 +17,12 @@ export default class TutorialStars {
   _build(index) {
     const group = new THREE.Group()
     group.visible = false
-    const core = new THREE.Mesh(new THREE.OctahedronGeometry(2.2, 0), new THREE.MeshBasicMaterial({ color: 0xfff1b0 }))
+    const core = new THREE.Mesh(crystalGeometry(1.7, 2.6), crystalMaterial({ color: 0xffd27a }))
     group.add(core)
-    const shell = new THREE.Mesh(new THREE.OctahedronGeometry(3.4, 0), new THREE.MeshBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.25, depthWrite: false }))
+    const shell = new THREE.Mesh(crystalGeometry(3.0, 4.4), crystalMaterial({ color: 0xffb35c, opacity: 0.22 }))
     group.add(shell)
-    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffd27a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.9 }))
-    glow.scale.set(22, 22, 1)
+    const glow = glowSprite(0xffd27a, 30)
     group.add(glow)
-    const light = new THREE.PointLight(0xffd27a, 200, 40, 2)
-    light.layers.enableAll()
-    group.add(light)
     this.scene.add(group)
     return { group, core, shell, glow }
   }
@@ -59,20 +57,4 @@ export default class TutorialStars {
       s.glow.material.opacity = 0.7 + 0.25 * Math.sin(elapsed * 3)
     }
   }
-}
-
-let _glow = null
-function glowTexture() {
-  if (_glow) return _glow
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const ctx = c.getContext('2d')
-  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
-  g.addColorStop(0, 'rgba(255,255,255,1)')
-  g.addColorStop(0.25, 'rgba(255,220,150,0.6)')
-  g.addColorStop(1, 'rgba(255,200,120,0)')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, 128, 128)
-  _glow = new THREE.CanvasTexture(c)
-  return _glow
 }

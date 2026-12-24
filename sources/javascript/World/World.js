@@ -58,7 +58,6 @@ export default class World {
     this.nextMarker = new NextMarker()
     this.tutorialStars = new TutorialStars()
     this.targets.bursts = this.bursts
-    this.blaster.bursts = this.bursts
 
     exp.ship.setWorld(this)
   }

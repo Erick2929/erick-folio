@@ -137,13 +137,13 @@ export default class Game {
       }
     })
     this.ship.events.on('collide', (impact) => {
-      if (impact > 6) this.world.bursts.spawn(this.ship.position, 0xffc890, 14, 6)
+      if (impact > 6) this.world.bursts.spawn(this.ship.position, 0xffc890, 20, 9, this.ship.velocity)
     })
     this.ship.events.on('destroyed', () => {
       this.audio.reboot()
       this.run.recordReboot()
       this.abortActivity(true)
-      this.world.bursts.spawn(this.ship.position, 0xff9060, 60, 14)
+      this.world.bursts.explode(this.ship.position, 0xff9060, 9)
       this._fade = 1
       setTimeout(() => {
         this.ship.respawn()
@@ -180,12 +180,12 @@ export default class Game {
       this.audio.gate()
       buzz(15)
       this.world.raceCourse.setNextGate(index)
-      this.world.bursts.spawn(this.ship.position, 0xffb35c, 24, 8)
+      this.world.bursts.spawn(this.ship.position, 0xffb35c, 40, 14, this.ship.velocity)
       this.events.trigger('race-gate', [index, total, elapsed])
     })
     race.events.on('finish', (result) => {
       this.audio.raceFinish()
-      this.world.bursts.spawn(this.ship.position, 0xffd27a, 80, 16)
+      this.world.bursts.spawn(this.ship.position, 0xffd27a, 120, 24, this.ship.velocity)
       if (result.courseId === 'trial') {
         this.run.completeObjective('race')
         this.achievements.unlock('racer')
@@ -449,14 +449,14 @@ export default class Game {
       run.collectFragment(fragment)
       this.audio.pickup(run.fragments)
       buzz(10)
-      this.world.bursts.spawn(fragment.position, fragment.color, 30, 9)
+      this.world.bursts.spawn(fragment.position, fragment.color, 40, 13, this.ship.velocity)
       this.alert(fragment.hidden ? `HIDDEN FRAGMENT · ${fragment.skill.toUpperCase()}` : `FRAGMENT · ${fragment.skill.toUpperCase()}`, fragment.hidden ? 'good' : 'info', 2.2)
     }
 
     if (this.tutorial.active && run.running) {
       this.world.tutorialStars.positionOf(this.tutorial.index, _pos)
       const reached = _pos.distanceTo(ship.position) < 7
-      if (reached) this.world.bursts.spawn(_pos, 0xffd27a, 40, 12)
+      if (reached) this.world.bursts.spawn(_pos, 0xffd27a, 60, 16, this.ship.velocity)
       this.tutorial.update(reached)
     }
 
@@ -465,7 +465,7 @@ export default class Game {
       ship.refuel(15)
       this.audio.fuel()
       buzz(20)
-      this.world.bursts.spawn(cell.group.position, 0x9ff2ff, 40, 12)
+      this.world.bursts.spawn(cell.group.position, 0x9ff2ff, 50, 14, this.ship.velocity)
       this.alert('FUEL CELL · OVERDRIVE FOR 15 SECONDS', 'good', 2.5)
       this.events.trigger('fuel', [15])
     }
@@ -525,7 +525,7 @@ export default class Game {
     const belt = this.world.asteroids
     if (belt && belt.collide(pos, 0.8, _hit)) {
       if (belt.shatter(_hit.rock)) {
-        this.world.bursts.spawn(_hit.rock.position, 0xd6a06a, 30, 9)
+        this.world.bursts.explode(_hit.rock.position, 0xffa050, 4 + _hit.rock.size * 2)
         this.audio.targetDestroyed(1)
       }
       return true

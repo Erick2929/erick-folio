@@ -1,97 +1,157 @@
 import * as THREE from 'three'
 import Experience from '../Experience.js'
+import { WORLD_LAYER } from '../Renderer.js'
 
-const COUNT = 600
+const SPARK = 0
+const FLASH = 1
+const RING = 2
 
+const SPARK_WIDTH = 0.15
+/** Share of its speed a spark loses each second. */
+const DRAG = 1.8
+
+// Every particle is one point sprite. A spark's sprite is just big enough to hold the streak that its
+// speed draws on the screen, and the fragment shader draws the streak inside it.
 const VERTEX = /* glsl */`
-  attribute float aLife;
+  uniform float uHeight;
+  attribute vec3 aVelocity;
   attribute vec3 aColor;
-  varying float vLife;
+  attribute vec3 aLook; // which shape, width in units, life left (1 to 0)
   varying vec3 vColor;
+  varying float vShape;
+  varying float vLife;
+  varying float vWidth;
+  varying float vSize;
+  varying vec2 vStreak;
+
+  const float SHUTTER = 0.06;
+  // As shares of the screen's height, so that a spark right in front of the camera stays a thin streak.
+  const float LONGEST = 0.1;
+  const float WIDEST = 0.005;
+
   void main() {
-    vLife = aLife;
+    vShape = aLook.x;
+    vLife = aLook.z;
     vColor = aColor;
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    gl_Position = projectionMatrix * mv;
-    gl_PointSize = (2.0 + aLife * 6.0) * (160.0 / max(-mv.z, 1.0));
+    float pixels = projectionMatrix[1][1] * uHeight * 0.5;
+    vec4 head = modelViewMatrix * vec4(position, 1.0);
+    vec4 tail = modelViewMatrix * vec4(position - aVelocity * SHUTTER, 1.0);
+    float depth = max(-head.z, 1.0);
+    vStreak = vShape < 0.5 ? (head.xy / depth - tail.xy / max(-tail.z, 1.0)) * pixels : vec2(0.0);
+    vStreak *= min(1.0, LONGEST * uHeight / max(length(vStreak), 1.0));
+    vWidth = max(aLook.y * pixels / depth, 1.4);
+    if (vShape < 0.5) vWidth = min(vWidth, WIDEST * uHeight);
+    vSize = vShape < 0.5 ? length(vStreak) + vWidth * 2.0 : vWidth;
+    gl_Position = vLife > 0.0 ? projectionMatrix * mix(head, tail, vShape < 0.5 ? 0.5 : 0.0) : vec4(0.0, 0.0, 9.0, 1.0);
+    gl_PointSize = vSize;
   }
 `
 
 const FRAGMENT = /* glsl */`
-  varying float vLife;
   varying vec3 vColor;
+  varying float vShape;
+  varying float vLife;
+  varying float vWidth;
+  varying float vSize;
+  varying vec2 vStreak;
+
   void main() {
-    if (vLife <= 0.0) discard;
-    float d = length(gl_PointCoord - 0.5);
-    if (d > 0.5) discard;
-    float alpha = (1.0 - d * 2.0) * vLife;
-    gl_FragColor = vec4(vColor * (0.6 + vLife), alpha);
+    vec2 p = (gl_PointCoord - 0.5) * vec2(vSize, -vSize);
+    float r = length(p) / (vSize * 0.5);
+    vec3 color;
+    float light;
+    if (vShape < 0.5) {
+      vec2 reach = vStreak * 0.5;
+      float along = clamp(dot(p, reach) / max(dot(reach, reach), 1e-3), -1.0, 1.0);
+      float away = length(p - reach * along) / vWidth;
+      light = exp(-away * away * 6.0) * mix(0.15, 1.0, along * 0.5 + 0.5) * vLife;
+      color = mix(vColor, vec3(1.0), 0.7 * smoothstep(0.55, 1.0, vLife)) * 3.0;
+    } else if (vShape < 1.5) {
+      light = (exp(-r * r * 26.0) * 1.5 + exp(-r * 4.5) * 0.5) * clamp(1.0 - r, 0.0, 1.0) * vLife * vLife;
+      color = mix(vColor, vec3(1.0), exp(-r * r * 40.0)) * 3.0;
+    } else {
+      float front = (r - (1.0 - vLife * vLife) * 0.9) * 18.0;
+      light = exp(-front * front) * vLife * vLife * 0.6 * step(r, 1.0);
+      color = mix(vColor, vec3(1.0), 0.3) * 1.5;
+    }
+    gl_FragColor = vec4(color, light);
   }
 `
 
-/** Pooled spark bursts for pickups, impacts and scans. */
+const STILL = new THREE.Vector3()
+const _direction = new THREE.Vector3()
+
+/**
+ * Pooled bursts of light for pickups, impacts, scans and muzzles. `size` scales the width of the sparks,
+ * `layer` is where they are drawn, and `count` how many can fly at once.
+ */
 export default class Burst {
-  constructor() {
+  constructor({ layer = WORLD_LAYER, count = 700, size = 1 } = {}) {
     const exp = Experience.getInstance()
-    this.scene = exp.scene
-    this.ticker = exp.ticker
-
-    this.positions = new Float32Array(COUNT * 3)
-    this.velocities = new Float32Array(COUNT * 3)
-    this.life = new Float32Array(COUNT)
-    this.decay = new Float32Array(COUNT)
-    this.colors = new Float32Array(COUNT * 3)
+    this.sizes = exp.sizes
+    this._size = size
     this._slot = 0
+    this._drift = Array.from({ length: count }, () => new THREE.Vector3())
+    this._fade = new Float32Array(count)
 
+    const attribute = () => new THREE.BufferAttribute(new Float32Array(count * 3), 3)
+    this._at = { position: attribute(), aVelocity: attribute(), aColor: attribute(), aLook: attribute() }
     const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3))
-    geometry.setAttribute('aLife', new THREE.BufferAttribute(this.life, 1))
-    geometry.setAttribute('aColor', new THREE.BufferAttribute(this.colors, 3))
-    const material = new THREE.ShaderMaterial({
-      vertexShader: VERTEX, fragmentShader: FRAGMENT,
+    for (const [name, values] of Object.entries(this._at)) geometry.setAttribute(name, values)
+    this._height = { value: 1 }
+    this.points = new THREE.Points(geometry, new THREE.ShaderMaterial({
+      uniforms: { uHeight: this._height }, vertexShader: VERTEX, fragmentShader: FRAGMENT,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    })
-    this.points = new THREE.Points(geometry, material)
+    }))
     this.points.frustumCulled = false
-    this.scene.add(this.points)
-
-    this.ticker.events.on('tick', (delta) => this._update(delta), 6)
+    this.points.layers.set(layer)
+    exp.scene.add(this.points)
+    exp.ticker.events.on('tick', (delta) => this._update(delta), 6)
   }
 
-  spawn(position, color, count = 26, speed = 10) {
-    const c = new THREE.Color(color)
+  /** Throws sparks in every direction. `carried` is the velocity of whatever threw them, which they keep. */
+  spawn(position, color, count = 26, speed = 10, carried = STILL) {
+    const tint = new THREE.Color(color)
     for (let n = 0; n < count; n++) {
-      const i = this._slot++ % COUNT
-      const theta = Math.random() * Math.PI * 2
-      const phi = Math.acos(2 * Math.random() - 1)
-      const s = speed * (0.3 + Math.random() * 0.7)
-      this.positions[i * 3] = position.x
-      this.positions[i * 3 + 1] = position.y
-      this.positions[i * 3 + 2] = position.z
-      this.velocities[i * 3] = Math.sin(phi) * Math.cos(theta) * s
-      this.velocities[i * 3 + 1] = Math.sin(phi) * Math.sin(theta) * s
-      this.velocities[i * 3 + 2] = Math.cos(phi) * s
-      this.life[i] = 1
-      this.decay[i] = 1.2 + Math.random() * 1.4
-      this.colors[i * 3] = c.r
-      this.colors[i * 3 + 1] = c.g
-      this.colors[i * 3 + 2] = c.b
+      _direction.randomDirection().multiplyScalar(speed * (0.3 + Math.random() * 0.7))
+      this._add(SPARK, { position, velocity: _direction, carried, tint, width: SPARK_WIDTH * this._size, seconds: 0.4 + Math.random() * 0.5 })
     }
+  }
+
+  /** Something blows up: a flash, a shock ring that grows to `radius`, and a shower of sparks. */
+  explode(position, color, radius) {
+    const tint = new THREE.Color(color)
+    this._add(FLASH, { position, tint, width: radius * 2.6, seconds: 0.3 })
+    this._add(RING, { position, tint, width: radius * 2, seconds: 0.55 })
+    this.spawn(position, color, 40, radius * 4)
+    this.spawn(position, 0xffffff, 14, radius * 6.5)
+  }
+
+  _add(shape, { position, velocity = STILL, carried = STILL, tint, width, seconds }) {
+    const i = this._slot++ % this._fade.length
+    this._at.position.setXYZ(i, position.x, position.y, position.z)
+    this._at.aVelocity.setXYZ(i, velocity.x, velocity.y, velocity.z)
+    this._at.aColor.setXYZ(i, tint.r, tint.g, tint.b)
+    this._at.aLook.setXYZ(i, shape, width, 1)
+    this._at.aColor.needsUpdate = true
+    this._drift[i].copy(carried)
+    this._fade[i] = 1 / seconds
   }
 
   _update(delta) {
-    for (let i = 0; i < COUNT; i++) {
-      if (this.life[i] <= 0) continue
-      this.life[i] = Math.max(0, this.life[i] - delta * this.decay[i])
-      this.positions[i * 3] += this.velocities[i * 3] * delta
-      this.positions[i * 3 + 1] += this.velocities[i * 3 + 1] * delta
-      this.positions[i * 3 + 2] += this.velocities[i * 3 + 2] * delta
-      this.velocities[i * 3] *= 0.96
-      this.velocities[i * 3 + 1] *= 0.96
-      this.velocities[i * 3 + 2] *= 0.96
+    this._height.value = this.sizes.height * this.sizes.pixelRatio
+    const { position, aVelocity, aLook } = this._at
+    const slowed = Math.max(0, 1 - DRAG * delta)
+    for (let i = 0; i < this._fade.length; i++) {
+      const life = aLook.getZ(i)
+      if (life <= 0) continue
+      aLook.setZ(i, Math.max(0, life - delta * this._fade[i]))
+      aVelocity.setXYZ(i, aVelocity.getX(i) * slowed, aVelocity.getY(i) * slowed, aVelocity.getZ(i) * slowed)
+      position.setXYZ(i,
+        position.getX(i) + (aVelocity.getX(i) + this._drift[i].x) * delta,
+        position.getY(i) + (aVelocity.getY(i) + this._drift[i].y) * delta,
+        position.getZ(i) + (aVelocity.getZ(i) + this._drift[i].z) * delta)
     }
-    this.points.geometry.attributes.position.needsUpdate = true
-    this.points.geometry.attributes.aLife.needsUpdate = true
-    this.points.geometry.attributes.aColor.needsUpdate = true
+    position.needsUpdate = aVelocity.needsUpdate = aLook.needsUpdate = true
   }
 }

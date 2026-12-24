@@ -20,6 +20,7 @@ npm run dev      # dev server (Vite picks 5173 or the next free port; opens the 
 npm run build    # production build → dist/
 npm run preview  # serve dist/
 npm test         # node --test tests/*.test.js
+node scripts/models/build.mjs [name ...]   # rebuild static/models/*.glb.gz (all of them: about a minute)
 ```
 
 ## Architecture
@@ -30,9 +31,14 @@ sources/
     main.js                      # the only module-level side effect: new Experience()
     Experience.js                # composition root / singleton (window.experience in the browser)
     Input.js                     # keyboard + pointer-drag + touch → yaw / pitch / thrust / boost / pulse
-    Camera.js                    # cinematic orbit (title) and lagging chase camera (FOV kick, shake)
-    Renderer.js                  # composer: world → LensPass → ship composite → bloom → cinematic → output
-    Render/                      # LensShader (gravitational lensing + shadow), CinematicShader, LayerRenderPass
+    Camera.js                    # title shot behind the parked ship, and lagging chase camera (FOV kick, shake)
+    Renderer.js                  # world image → ship image over the lensed world → bloom → cinematic → output
+    Render/
+      shaders.js, LayerRenderPass.js  # LensShader (gravitational lensing + shadow), CinematicShader, one pass per layer
+      FrameRateGuard.js          # pure: says when a slow machine should get a simpler picture
+      HullFinish.js              # materials of everything built by people: plates, wear, grime, glowing parts
+      spaceEnvironment.js        # what polished surfaces reflect (disk on one side, starlit clouds on the other)
+      spherePainter.js           # paints seamless sphere maps on the GPU from a GLSL recipe (worlds, clouds, sky)
     data/profile.js              # ALL content: profile, experience, education, projects, skills, world LAYOUT, OBJECTIVES
     Game/
       physics.js                 # pure helpers: gravity, time dilation, scanner progress, disk heat
@@ -40,28 +46,38 @@ sources/
       Boost.js                   # pure boost reserve: drain, release-to-recharge, lock at empty, overdrive
       Race.js                    # pure time-trial rules: countdown, ordered gates, clock, per-course leaderboard
       Range.js                   # pure target-range rules: timer, combo scoring, accuracy, score board
+      Cannons.js                 # pure firing cycle: turns, fire rate, and recoil / flash / heat (0..1) per barrel
       Achievements.js            # pure persisted unlockables (12 definitions)
       Scanner.js                 # proximity scan / docking / race-beacon progress (8 s cooldown per target)
       Game.js                    # glue: world + ship + rules + audio + effects; emits UI events
     World/
       World.js                   # assembles everything, spawn/rim points, fragment placement
       BlackHole.js               # accretion disk shader, disk light, gravity + heat queries
-      Planets.js                 # career planets (procedural textures, Fresnel atmosphere), moon, satellite
+      Planets.js                 # career planets: surface, clouds, atmosphere, rings
+      PlanetSurface.js           # painted worlds by terrain (ocean, gas, molten, cratered, ice), also used for rocks
       Station.js                 # TEC STATION (education)
-      Asteroids.js               # instanced debris belt with analytic collision
+      Asteroids.js, boulder.js   # instanced debris belt with analytic collision; the shape of its rocks
       Fragments.js               # instanced skill crystals + hidden ones
       RaceCourse.js              # race beacons (scannables of kind 'race') and gate rings per course
       Beacon.js                  # shared pylon builder for race/range beacons
-      Targets.js, Blaster.js     # range targets with hit testing; the ship's bolt pool
+      Targets.js, Blaster.js     # range targets with hit testing; shots in flight and their impacts
       FuelCells.js               # magnetised boost pickups that respawn after 45 s
-      Ship.js                    # quaternion flight model, BoostReserve, hull, collisions (0.6 s debris grace), horizon crossing
-      EngineTrail.js, Burst.js, Starfield.js, Nebula.js, SpaceDust.js
+      Ship.js                    # quaternion flight model, BoostReserve, Cannons, hull, collisions (0.6 s debris grace), horizon crossing
+      ShipModel.js               # everything visible about the ship: model, engine and cannon places, its own sun and lamps
+      CannonMount.js             # draws one cannon's shot: recoil, coils, muzzle flash, shock ring, hot barrel
+      EnginePlume.js, EngineTrail.js  # exhaust flames; ribbons of light left behind
+      models.js                  # loads static/models; `createModel('ship/cannon', finish)` fills in when it arrives
+      crystal.js, glow.js        # shared look of crystals (fragments, markers) and of halos and light shafts
+      Burst.js                   # `spawn` for sparks, `explode` for things that blow up (flash, shock ring, sparks)
+      Starfield.js, Nebula.js (painted sky dome), SpaceDust.js (motes that streak with speed)
     Audio/AudioEngine.js         # ambient track + procedural Web Audio SFX (engine, boost, alarms, pickups)
     UI/
       Intro.js (title), HUD.js (telemetry, race clock, countdown), Radar.js, Panels.js (CV), Dialog.js (log entry),
       RaceResults.js (leaderboard card), Finale.js, PauseMenu.js (courses + achievements), TouchControls.js
 static/audio/ambient.mp3
-tests/                           # physics + GameState behaviour tests (node --test)
+static/models/                   # baked models, written by scripts/models (never edit by hand)
+scripts/models/                  # one module per model, plus the shape kit and the shading baker (see below)
+tests/                           # behaviour tests: game rules, frame-rate guard, model baker, boulder shape (node --test)
 ```
 
 ## Key Decisions
@@ -80,12 +96,43 @@ tests/                           # physics + GameState behaviour tests (node --t
 - **Content lives in one place.** Edit `data/profile.js` to update the CV; the panels, scan
   dialogs, fragments and objectives are all generated from it.
 - **Two render layers.** Layer 0 = world (gets lensed and can fall into the shadow). Layer 1 =
-  ship + trail, composited after the lens pass so the ship is never bent or hidden. Lights must
-  `layers.enableAll()` to light both passes. `LayerRenderPass` suppresses `scene.background` on
-  the composite pass because three.js force-clears whenever a background colour is set.
+  ship, plumes, trails, muzzle flashes and sparks. Each layer is drawn into an image of its own, and the
+  first thing in the ship's image is a sheet that shows the lensed world (`lensedBackdrop`), so the ship is
+  never bent or hidden. A light only reaches the layers it is on: the hemisphere and rim lights are on all
+  of them, the disk's point light is on the world layer only, and the ship carries its own sun
+  (`ShipModel._createSun`), which casts the only shadows.
+- **Smooth edges only where shapes are drawn.** The two layer images are multisampled and nothing after
+  them is: smoothing every step took a frame from 8 to 13.5 ms (1600×900, M3 Pro). `PICTURES` in
+  `Renderer.js` lists the pictures from best to simplest, and `FrameRateGuard` moves down that list after
+  three bad seconds in a row, or back up for good if a simpler picture was no faster (a battery saver,
+  for example).
+- **Never hide a light.** Showing or hiding one (or its parent) changes how many lights there are, and
+  three.js then recompiles every lit shader, which stalls the game. Set its `intensity` to 0 instead.
+  `Renderer.warmUp()` draws everything once after the models arrive (`modelsReady`), so nothing else
+  compiles or uploads mid-flight.
+- **Clamp every `pow()` base in shaders.** Edges are multisampled, and there varyings overshoot their
+  range. A negative base gives NaN, which bloom would spread into black blocks (`tameBloom` in
+  `Renderer.js` is the safety net, and also stops single blinding pixels from glowing as squares).
 - **The shadow is painted in screen space.** No black sphere is rendered; `LensShader` bends the
   frame with the thin-lens equation and paints the shadow + photon ring. `uShadow` is the shadow
   radius in units of screen height.
+- **Models are baked offline.** `scripts/models/<name>.mjs` says what a model is made of (shapes from
+  `kit.mjs`; the ship's hull comes from CAD as STL files in `scripts/models/ship/`). `shade.mjs` then
+  measures with rays how sheltered, worn, seam-like and lamp-lit every spot is, stores that per vertex
+  and drops the triangles nobody would miss; `glb.mjs` packs it. Parts are named after their material
+  group (`armor`, `metal`, `glow_cyan`…), and `Render/HullFinish.js` gives each group its look, so a new
+  model needs no textures. A piece that moves on its own is `piece/group`. Vite and some hosts unpack
+  `.gz` themselves, so `models.js` checks the first byte.
+- **The ship's design file** is the 3D Builds artifact "Event Horizon ship" (nose along −y, 50 mm per
+  game unit). It has no cannons: those are small, solid game props in `scripts/models/cannon.mjs`. To
+  change the hull, export one STL per material group, gzip them into `scripts/models/ship/` and rebuild
+  `ship`. Engine and cannon places in `ShipModel.js` must match the hull.
+- **A shot** starts in `Game/Cannons.js` (whose turn, how fast, and how recoil, flash and heat settle).
+  `Ship.fireCannon` applies it, `CannonMount` draws it, and `Blaster` flies the bolt, which leaves the
+  muzzle and converges 95 units ahead.
+- **Worlds and sky are painted on the GPU at load** (`spherePainter.js`), so they cost no download. A
+  world's look is `terrain` + `palette` in `data/profile.js`. Worlds get the same daylight at any
+  distance from the disk, and rocks use the same material.
 - **Pure game logic.** `Game/physics.js` and `Game/GameState.js` never import three or touch the
   DOM so they run under `node --test`. Keep rules there; keep rendering out of them.
 - **Cursor.** `UI/Cursor.js` replaces the native pointer on desktop with a black-hole cursor
@@ -99,7 +146,7 @@ tests/                           # physics + GameState behaviour tests (node --t
 - **Spawn** is `LAYOUT.spawn`: empty space on the rim, aimed just above the singularity so the black
   hole sits low in the first frame and the tutorial stars read against dark sky.
 - **Orbiters are shared.** `World/Orbiters.js` builds moons, satellites and trophies for both
-  `Planets.js` and `Station.js`; `planetVisuals.js` holds the textures and atmosphere shader.
+  `Planets.js` and `Station.js`; `planetVisuals.js` draws the air and the rings around a world.
   Tec Station hosts the master's moon (chapter 6) and the HackMTY trophy (an Easter egg labelled
   "?" until scanned; `scannable.reveal()`).
 - **The story is ordered.** Required objectives complete only in `OBJECTIVES` order
@@ -158,7 +205,8 @@ tests/                           # physics + GameState behaviour tests (node --t
   is the pure `touchThrust()` in `Input.js` (tested).
 - The six CV buttons collapse into a `CV ▾` menu on touch; the mission list, clocks and role line
   hide on phones (`max-height: 520px` or `max-width: 600px`); a rotate hint shows in portrait.
-- Touch devices render at pixel ratio 1 (`Sizes.js`) because bloom and the lens pass dominate.
+- Touch devices get fewer edge samples, smaller painted maps, simpler rocks and no shadows. They start at
+  pixel ratio 1.5 like everyone else, and `FrameRateGuard` lowers it if the phone cannot keep up.
 - Portrait on a touch device shows `#rotate-overlay` ("turn your phone sideways") via
   `UI/OrientationGuard.js`, which also pauses a running game until the device is rotated;
   "continue in portrait" dismisses it for the session (`sessionStorage`).
@@ -176,7 +224,13 @@ tests/                           # physics + GameState behaviour tests (node --t
   persisted under `event-horizon:volume`, and rendered by `UI/VolumeControl.js`.
 - Gravity: `BlackHole.gravity` (`mu`, `cap`) and `LAYOUT.blackHole.rs`.
 - Look: bloom in `Renderer._setupPostProcessing`, disk intensity in `BlackHole._createDisk`,
-  photon ring in `Render/shaders.js`, exposure in `Renderer._setup`.
+  photon ring in `Render/shaders.js`, exposure in `Renderer._setup`, materials and glow colours in the
+  tables at the top of `Render/HullFinish.js`.
+- Cannons: fire rate, recoil, flash and heat in the `Cannons` constructor; bolt speed, length and meeting
+  distance at the top of `World/Blaster.js`; flash size and hot-metal colour in `World/CannonMount.js`.
+- Title shot: `TITLE` in `Camera.js` (field of view, distance and height behind the ship, aim).
+- Model detail: `detail` in each `scripts/models/<name>.mjs` (`tolerance` and `maxEdge` trade triangles
+  for file size). The ship is about 65,000 triangles and 600 KB.
 - Time dilation: `Game/physics.js` (`DILATION_CAP`).
 - World placement: `LAYOUT` in `data/profile.js` (polar coordinates around the singularity).
 
